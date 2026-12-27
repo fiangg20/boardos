@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" width="128" alt="BoardOS logo">
+<img src="assets/boardos.png" width="128" alt="BoardOS logo">
 
 # BoardOS
 
