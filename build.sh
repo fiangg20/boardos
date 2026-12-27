@@ -262,9 +262,9 @@ if [[ $mode == 1 ]]; then
   sector=$(blockdev --getss "$disk")
   start=$(sgdisk -F "$disk" | tail -n1)
   end=$(sgdisk -E "$disk" | tail -n1)
-  (((end - start + 1) * sector >= 40000000000)) || { echo "Not enough unallocated space. Shrink Windows to free at least 40 GB."; exit 1; }
+  (((end - start + 1) * sector >= 12000000000)) || { echo "Not enough unallocated space. Shrink Windows to free at least 12 GB."; exit 1; }
 else
-  (($(blockdev --getsize64 "$disk") >= 40000000000)) || { echo "The disk must be at least 40 GB."; exit 1; }
+  (($(blockdev --getsize64 "$disk") >= 12000000000)) || { echo "The disk must be at least 12 GB."; exit 1; }
 fi
 
 read -rp "Username (lowercase): " user
