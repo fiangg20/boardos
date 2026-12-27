@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+work=$(mktemp -d)
+profile=$work/profile
+cp -R /usr/share/archiso/configs/releng "$profile"
+root=$profile/airootfs
+share=$root/usr/share/boardos
+target=$share/rootfs
+units=$root/etc/systemd/system
+
+sed -i 's/^linux$/linux-zen/; /^broadcom-wl$/d' "$profile/packages.x86_64"
+cat >> "$profile/packages.x86_64" <<'EOF'
+plasma-desktop
+sddm
+konsole
+dolphin
+plasma-nm
+plasma-pa
+kscreen
+networkmanager
+wpa_supplicant
+pipewire
+pipewire-pulse
+pipewire-jack
+wireplumber
+qt6-multimedia-ffmpeg
+noto-fonts
+mesa
+vulkan-radeon
+vulkan-intel
+vulkan-nouveau
+pciutils
+parted
+fastfetch
+EOF
+
+grep -rlE 'vmlinuz-linux|initramfs-linux|Arch Linux install medium' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g; s/Arch Linux install medium/BoardOS/g'
+
+if [[ -f $root/etc/mkinitcpio.d/linux.preset ]]; then
+  mv "$root/etc/mkinitcpio.d/linux.preset" "$root/etc/mkinitcpio.d/linux-zen.preset"
+  sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g' "$root/etc/mkinitcpio.d/linux-zen.preset"
+fi
+
+cat >> "$profile/profiledef.sh" <<'EOF'
+iso_name="boardos"
+iso_label="BOARDOS"
+iso_publisher="BoardOS"
+iso_application="BoardOS"
+airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '15' '-b' '1M')
+file_permissions+=(
+  ["/usr/local/bin/board-install"]="0:0:755"
+  ["/usr/local/bin/board-live"]="0:0:755"
+  ["/etc/sudoers.d/10-wheel"]="0:0:440"
+)
+EOF
+
+mkdir -p "$root/usr/local/bin" "$root/usr/share/applications" "$root/etc/sudoers.d" "$root/etc/sddm.conf.d" "$root/etc/xdg" "$units/multi-user.target.wants" "$target/etc/sudoers.d" "$target/etc/sysctl.d" "$target/etc/systemd" "$target/etc/xdg" "$target/etc/sddm.conf.d"
+
+brand() {
+  install -Dm644 "$PWD/boardos.png" "$1/usr/local/share/icons/hicolor/256x256/apps/boardos.png"
+  mkdir -p "$1/etc/xdg/fastfetch" "$1/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates"
+  cat > "$1/etc/xdg/fastfetch/config.jsonc" <<'JSON'
+{
+  "logo": {
+    "type": "iterm",
+    "source": "/usr/local/share/icons/hicolor/256x256/apps/boardos.png",
+    "width": 18,
+    "height": 9,
+    "padding": { "top": 1, "right": 3 }
+  },
+  "modules": ["title", "separator", "os", "kernel", "uptime", "packages", "shell", "de", "terminal", "cpu", "gpu", "memory", "disk"]
+}
+JSON
+  cat > "$1/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/boardos.js" <<'JS'
+panels().forEach(function (panel) {
+    panel.widgets("org.kde.plasma.kickoff").forEach(function (widget) {
+        widget.currentConfigGroup = ["General"];
+        widget.writeConfig("icon", "boardos");
+    });
+});
+JS
+}
+
+brand "$root"
+brand "$target"
+
+echo boardos > "$root/etc/hostname"
+
+find "$units" \( -name 'systemd-networkd*' -o -name 'iwd.service' -o -name 'dbus-org.freedesktop.network1.service' \) -exec rm -rf {} +
+rm -f "$units/multi-user.target.wants/sshd.service"
+ln -sf /usr/lib/systemd/system/NetworkManager.service "$units/multi-user.target.wants/NetworkManager.service"
+ln -sf /usr/lib/systemd/system/sddm.service "$units/display-manager.service"
+ln -sf /etc/systemd/system/board-live.service "$units/multi-user.target.wants/board-live.service"
+
+cat > "$units/board-live.service" <<'EOF'
+[Unit]
+Description=BoardOS live user
+After=systemd-sysusers.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/board-live
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "$root/usr/local/bin/board-live" <<'EOF'
+#!/usr/bin/env bash
+set -e
+id board &>/dev/null || useradd -m -G wheel -s /bin/bash board
+passwd -d board
+install -d -o board -g board /home/board/Desktop
+install -m 755 -o board -g board /usr/share/applications/board-install.desktop /home/board/Desktop/
+install -d /usr/local/share/applications
+sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /usr/share/applications/org.kde.konsole.desktop > /usr/local/share/applications/org.kde.konsole.desktop
+grep -qx fastfetch /home/board/.bashrc || echo fastfetch >> /home/board/.bashrc
+EOF
+
+cat > "$root/etc/sddm.conf.d/live.conf" <<'EOF'
+[Autologin]
+User=board
+Session=plasma
+EOF
+
+cat > "$root/usr/share/applications/board-install.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Install BoardOS
+Exec=konsole -e sudo /usr/local/bin/board-install
+Icon=boardos
+Terminal=false
+Categories=System;
+EOF
+
+echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/10-wheel"
+cp "$root/etc/sudoers.d/10-wheel" "$target/etc/sudoers.d/10-wheel"
+
+cat > "$root/etc/xdg/kdeglobals" <<'EOF'
+[KDE]
+LookAndFeelPackage=org.kde.breezedark.desktop
+
+[General]
+ColorScheme=BreezeDark
+EOF
+cp "$root/etc/xdg/kdeglobals" "$target/etc/xdg/kdeglobals"
+
+printf '[Basic Settings]\nIndexing-Enabled=false\n' > "$target/etc/xdg/baloofilerc"
+printf '[Theme]\nCurrent=breeze\n' > "$target/etc/sddm.conf.d/theme.conf"
+printf '[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n' > "$target/etc/systemd/zram-generator.conf"
+printf 'vm.swappiness = 180\nvm.page-cluster = 0\nkernel.split_lock_mitigate = 0\n' > "$target/etc/sysctl.d/99-gaming.conf"
+cat > "$target/etc/os-release" <<'EOF'
+NAME="BoardOS"
+PRETTY_NAME="BoardOS"
+ID=boardos
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;23;147;209"
+LOGO=boardos
+EOF
+
+cat > "$share/packages" <<'EOF'
+base
+base-devel
+linux-zen
+linux-firmware
+intel-ucode
+amd-ucode
+sudo
+nano
+git
+fastfetch
+networkmanager
+wpa_supplicant
+bluez
+bluez-utils
+zram-generator
+power-profiles-daemon
+plasma-desktop
+sddm
+konsole
+dolphin
+ark
+kate
+plasma-nm
+plasma-pa
+kscreen
+powerdevil
+bluedevil
+xdg-desktop-portal-kde
+pipewire
+pipewire-pulse
+pipewire-alsa
+pipewire-jack
+wireplumber
+lib32-pipewire
+qt6-multimedia-ffmpeg
+noto-fonts
+noto-fonts-emoji
+ttf-liberation
+firefox
+mesa
+lib32-mesa
+vulkan-radeon
+lib32-vulkan-radeon
+vulkan-intel
+lib32-vulkan-intel
+steam
+lutris
+wine
+winetricks
+gamemode
+lib32-gamemode
+mangohud
+lib32-mangohud
+gamescope
+EOF
+
+cat > "$root/usr/local/bin/board-install" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+((EUID == 0)) || exec sudo "$0" "$@"
+trap 'code=$?; ((code)) && echo "Installation stopped. Take a photo of this screen if you need help."; read -rp "Press Enter to close"' EXIT
+
+[[ -d /sys/firmware/efi ]] || { echo "Boot the USB in UEFI mode first."; exit 1; }
+
+until curl -fsI --max-time 8 https://archlinux.org >/dev/null; do
+  read -rp "No internet. Connect WiFi or LAN, then press Enter "
+done
+
+livedisk=""
+livepart=$(findmnt -no SOURCE /run/archiso/bootmnt || true)
+[[ -n $livepart ]] && livedisk=$(lsblk -no PKNAME "$livepart" | head -n1 || true)
+
+mapfile -t disks < <(lsblk -dnpo NAME,TYPE | awk -v skip="/dev/$livedisk" '$2 == "disk" && $1 != skip && $1 !~ /zram/ {print $1}')
+((${#disks[@]})) || { echo "No usable disk found."; exit 1; }
+
+echo "Available disks:"
+for i in "${!disks[@]}"; do
+  echo "  $((i + 1))) ${disks[i]}  $(lsblk -dno SIZE,TRAN,MODEL "${disks[i]}")"
+done
+read -rp "Target disk number: " n
+[[ $n =~ ^[1-9][0-9]*$ ]] && ((n <= ${#disks[@]})) || { echo "Invalid number."; exit 1; }
+disk=${disks[n - 1]}
+(($(blockdev --getsize64 "$disk") >= 40000000000)) || { echo "The disk must be at least 40 GB."; exit 1; }
+
+read -rp "Username (lowercase): " user
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ && $user != root ]] || { echo "Invalid username."; exit 1; }
+
+while true; do
+  read -rsp "Password: " pass; echo
+  read -rsp "Repeat password: " again; echo
+  [[ -n $pass && $pass == "$again" ]] && break
+  echo "Passwords are empty or do not match."
+done
+
+read -rp "Time zone [Asia/Jakarta]: " zone
+zone=${zone:-Asia/Jakarta}
+[[ -f /usr/share/zoneinfo/$zone ]] || { echo "Unknown time zone."; exit 1; }
+
+echo
+echo "EVERYTHING ON $disk WILL BE ERASED, including Windows and your files if they are there."
+read -rp "Type ERASE to continue: " answer
+[[ $answer == ERASE ]] || { echo "Cancelled."; exit 0; }
+
+mapfile -t packages < /usr/share/boardos/packages
+gpu=$(lspci | grep -Ei 'vga|3d|display' || true)
+if grep -qi nvidia <<<"$gpu"; then
+  if grep -qE '(TU|GA|AD|GB)[0-9]{3}' <<<"$gpu"; then
+    packages+=(linux-zen-headers nvidia-open-dkms nvidia-utils lib32-nvidia-utils)
+  else
+    packages+=(vulkan-nouveau lib32-vulkan-nouveau)
+  fi
+fi
+
+umount -R /mnt 2>/dev/null || true
+wipefs -af "$disk"
+sgdisk -Z "$disk"
+sgdisk -n1:0:+1G -t1:ef00 -n2:0:0 -t2:8304 "$disk"
+partprobe "$disk"
+udevadm settle
+mapfile -t parts < <(lsblk -lnpo NAME "$disk" | tail -n +2)
+esp=${parts[0]}
+rootpart=${parts[1]}
+mkfs.fat -F32 "$esp"
+mkfs.ext4 -F "$rootpart"
+mount "$rootpart" /mnt
+mount --mkdir -o umask=0077 "$esp" /mnt/boot
+
+grep -q '^\[multilib\]' /etc/pacman.conf || printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+pacman -Sy --noconfirm archlinux-keyring
+
+mkdir -p /mnt/etc
+echo "KEYMAP=us" > /mnt/etc/vconsole.conf
+pacstrap -K -P /mnt "${packages[@]}"
+
+genfstab -U /mnt >> /mnt/etc/fstab
+cp -R --remove-destination /usr/share/boardos/rootfs/. /mnt/
+chmod 440 /mnt/etc/sudoers.d/10-wheel
+mkdir -p /mnt/usr/local/share/applications
+sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /mnt/usr/share/applications/org.kde.konsole.desktop > /mnt/usr/local/share/applications/org.kde.konsole.desktop
+echo fastfetch >> /mnt/etc/skel/.bashrc
+
+ln -sf "/usr/share/zoneinfo/$zone" /mnt/etc/localtime
+arch-chroot /mnt hwclock --systohc
+sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/; s/^#\(id_ID.UTF-8 UTF-8\)/\1/' /mnt/etc/locale.gen
+arch-chroot /mnt locale-gen
+echo "LANG=en_US.UTF-8" > /mnt/etc/locale.conf
+echo boardos > /mnt/etc/hostname
+
+arch-chroot /mnt groupadd -f gamemode
+arch-chroot /mnt useradd -m -G wheel,gamemode -s /bin/bash "$user"
+printf '%s:%s\n' "$user" "$pass" root "$pass" | arch-chroot /mnt chpasswd
+arch-chroot /mnt systemctl enable NetworkManager sddm bluetooth fstrim.timer power-profiles-daemon systemd-timesyncd
+
+arch-chroot /mnt bootctl install
+printf 'default boardos.conf\ntimeout 1\n' > /mnt/boot/loader/loader.conf
+cat > /mnt/boot/loader/entries/boardos.conf <<ENTRY
+title BoardOS
+linux /vmlinuz-linux-zen
+initrd /initramfs-linux-zen.img
+options root=UUID=$(blkid -s UUID -o value "$rootpart") rw quiet loglevel=3
+ENTRY
+
+umount -R /mnt
+echo
+echo "Done. Shut down, remove the USB, then power on again."
+EOF
+
+mkarchiso -v -r -w "$work/build" -o "$PWD/out" "$profile"
