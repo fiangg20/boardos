@@ -237,6 +237,12 @@ livepart=$(findmnt -no SOURCE /run/archiso/bootmnt || true)
 mapfile -t disks < <(lsblk -dnpo NAME,TYPE | awk -v skip="/dev/$livedisk" '$2 == "disk" && $1 != skip && $1 !~ /zram/ {print $1}')
 ((${#disks[@]})) || { echo "No usable disk found."; exit 1; }
 
+echo "Install mode:"
+echo "  1) Dual boot: keep Windows, use the unallocated space"
+echo "  2) Erase a whole disk"
+read -rp "Mode number: " mode
+[[ $mode == 1 || $mode == 2 ]] || { echo "Invalid number."; exit 1; }
+
 echo "Available disks:"
 for i in "${!disks[@]}"; do
   echo "  $((i + 1))) ${disks[i]}  $(lsblk -dno SIZE,TRAN,MODEL "${disks[i]}")"
@@ -244,7 +250,22 @@ done
 read -rp "Target disk number: " n
 [[ $n =~ ^[1-9][0-9]*$ ]] && ((n <= ${#disks[@]})) || { echo "Invalid number."; exit 1; }
 disk=${disks[n - 1]}
-(($(blockdev --getsize64 "$disk") >= 40000000000)) || { echo "The disk must be at least 40 GB."; exit 1; }
+
+if [[ $mode == 1 ]]; then
+  [[ $(blkid -o value -s PTTYPE "$disk") == gpt ]] || { echo "Dual boot needs a GPT disk."; exit 1; }
+  esp=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1; exit}')
+  [[ -n $esp ]] || { echo "No EFI system partition found on $disk. Pick the disk that has Windows."; exit 1; }
+  if lsblk -lno PARTTYPE "$disk" | grep -qi '^bc13c2ff-59e6-4262-a352-b275fd6f7172$'; then
+    echo "This disk already has a Linux boot partition. Delete the old Linux partitions first."
+    exit 1
+  fi
+  sector=$(blockdev --getss "$disk")
+  start=$(sgdisk -F "$disk" | tail -n1)
+  end=$(sgdisk -E "$disk" | tail -n1)
+  (((end - start + 1) * sector >= 40000000000)) || { echo "Not enough unallocated space. Shrink Windows to free at least 40 GB."; exit 1; }
+else
+  (($(blockdev --getsize64 "$disk") >= 40000000000)) || { echo "The disk must be at least 40 GB."; exit 1; }
+fi
 
 read -rp "Username (lowercase): " user
 [[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ && $user != root ]] || { echo "Invalid username."; exit 1; }
@@ -261,9 +282,16 @@ zone=${zone:-Asia/Jakarta}
 [[ -f /usr/share/zoneinfo/$zone ]] || { echo "Unknown time zone."; exit 1; }
 
 echo
-echo "EVERYTHING ON $disk WILL BE ERASED, including Windows and your files if they are there."
-read -rp "Type ERASE to continue: " answer
-[[ $answer == ERASE ]] || { echo "Cancelled."; exit 0; }
+if [[ $mode == 1 ]]; then
+  echo "BoardOS will be installed in the unallocated space on $disk. Existing partitions are kept."
+  echo "Back up your files first. If BitLocker is on, keep your recovery key ready."
+  word=INSTALL
+else
+  echo "EVERYTHING ON $disk WILL BE ERASED, including Windows and your files if they are there."
+  word=ERASE
+fi
+read -rp "Type $word to continue: " answer
+[[ $answer == "$word" ]] || { echo "Cancelled."; exit 0; }
 
 mapfile -t packages < /usr/share/boardos/packages
 gpu=$(lspci | grep -Ei 'vga|3d|display' || true)
@@ -276,18 +304,38 @@ if grep -qi nvidia <<<"$gpu"; then
 fi
 
 umount -R /mnt 2>/dev/null || true
-wipefs -af "$disk"
-sgdisk -Z "$disk"
-sgdisk -n1:0:+1G -t1:ef00 -n2:0:0 -t2:8304 "$disk"
-partprobe "$disk"
-udevadm settle
-mapfile -t parts < <(lsblk -lnpo NAME "$disk" | tail -n +2)
-esp=${parts[0]}
-rootpart=${parts[1]}
-mkfs.fat -F32 "$esp"
-mkfs.ext4 -F "$rootpart"
-mount "$rootpart" /mnt
-mount --mkdir -o umask=0077 "$esp" /mnt/boot
+if [[ $mode == 1 ]]; then
+  before=$(lsblk -lnpo NAME "$disk" | sort)
+  middle=$((start + 1073741824 / sector))
+  sgdisk -n "0:$start:$((middle - 1))" -t 0:ea00 "$disk"
+  sgdisk -n "0:$middle:$end" -t 0:8304 "$disk"
+  partprobe "$disk"
+  udevadm settle
+  mapfile -t parts < <(comm -13 <(echo "$before") <(lsblk -lnpo NAME "$disk" | sort) | while read -r part; do
+    echo "$(<"/sys/class/block/${part##*/}/start") $part"
+  done | sort -n | awk '{print $2}')
+  ((${#parts[@]} == 2)) || { echo "Could not find the new partitions."; exit 1; }
+  bootpart=${parts[0]}
+  rootpart=${parts[1]}
+  mkfs.fat -F32 "$bootpart"
+  mkfs.ext4 -F "$rootpart"
+  mount "$rootpart" /mnt
+  mount --mkdir -o umask=0077 "$bootpart" /mnt/boot
+  mount --mkdir -o umask=0077 "$esp" /mnt/efi
+else
+  wipefs -af "$disk"
+  sgdisk -Z "$disk"
+  sgdisk -n1:0:+1G -t1:ef00 -n2:0:0 -t2:8304 "$disk"
+  partprobe "$disk"
+  udevadm settle
+  mapfile -t parts < <(lsblk -lnpo NAME "$disk" | tail -n +2)
+  esp=${parts[0]}
+  rootpart=${parts[1]}
+  mkfs.fat -F32 "$esp"
+  mkfs.ext4 -F "$rootpart"
+  mount "$rootpart" /mnt
+  mount --mkdir -o umask=0077 "$esp" /mnt/boot
+fi
 
 grep -q '^\[multilib\]' /etc/pacman.conf || printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
 pacman -Sy --noconfirm archlinux-keyring
@@ -304,7 +352,11 @@ sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /mnt/usr/share/applications/org.kde.kon
 echo fastfetch >> /mnt/etc/skel/.bashrc
 
 ln -sf "/usr/share/zoneinfo/$zone" /mnt/etc/localtime
-arch-chroot /mnt hwclock --systohc
+if [[ $mode == 1 ]]; then
+  arch-chroot /mnt hwclock --systohc --localtime
+else
+  arch-chroot /mnt hwclock --systohc
+fi
 sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/; s/^#\(id_ID.UTF-8 UTF-8\)/\1/' /mnt/etc/locale.gen
 arch-chroot /mnt locale-gen
 echo "LANG=en_US.UTF-8" > /mnt/etc/locale.conf
@@ -315,8 +367,14 @@ arch-chroot /mnt useradd -m -G wheel,gamemode -s /bin/bash "$user"
 printf '%s:%s\n' "$user" "$pass" root "$pass" | arch-chroot /mnt chpasswd
 arch-chroot /mnt systemctl enable NetworkManager sddm bluetooth fstrim.timer power-profiles-daemon systemd-timesyncd
 
-arch-chroot /mnt bootctl install
-printf 'default boardos.conf\ntimeout 1\n' > /mnt/boot/loader/loader.conf
+if [[ $mode == 1 ]]; then
+  bootctl --esp-path=/mnt/efi --boot-path=/mnt/boot install
+  printf 'default boardos.conf\ntimeout 5\n' > /mnt/efi/loader/loader.conf
+else
+  bootctl --esp-path=/mnt/boot install
+  printf 'default boardos.conf\ntimeout 1\n' > /mnt/boot/loader/loader.conf
+fi
+mkdir -p /mnt/boot/loader/entries
 cat > /mnt/boot/loader/entries/boardos.conf <<ENTRY
 title BoardOS
 linux /vmlinuz-linux-zen
