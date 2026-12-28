@@ -110,7 +110,7 @@ For a few large games, plan on 100 GB or more.
 
 1. Boot the USB drive in **UEFI** mode.
 2. Connect to the internet.
-3. Open **Install BoardOS** on the desktop.
+3. Open **Install BoardOS** on the desktop. A graphical setup guides you through it. For a text-only install, run `sudo board-install` in Konsole.
 4. Choose a mode and a disk, then set your username, password and time zone.
 5. Type `INSTALL` or `ERASE` to confirm.
 6. When you see `Done`, shut down, remove the USB drive and power on.
@@ -143,6 +143,30 @@ Install an application:
 ```bash
 sudo pacman -S <package-name>
 ```
+
+## Tuning
+
+Installed systems include these defaults:
+
+| Setting | Value |
+|---|---|
+| I/O scheduler | `none` for NVMe, `mq-deadline` for other SSDs and eMMC, `bfq` for hard drives |
+| GameMode | Raises game priority (`renice=10`) |
+| Logs | Limited to 200 MB |
+| Package cache | Cleaned weekly by `paccache.timer` |
+| Boot | Does not wait for the network |
+
+Use `board-tune` to inspect or change settings:
+
+```bash
+board-tune status
+board-tune profile performance
+board-tune priority <pid> -5
+board-tune io sda bfq
+board-tune swappiness 100
+```
+
+`io` and `swappiness` changes are reset at reboot. To make your own permanent, add files under `/etc/udev/rules.d/` or `/etc/sysctl.d/`. Kernel parameters are on the `options` line of `/boot/loader/entries/boardos.conf`; keep a copy before editing it.
 
 ## Gaming
 
@@ -204,6 +228,7 @@ The ISO is built by GitHub Actions from the official `archiso` release profile.
 
 ```
 build.sh                      builds the ISO and contains the installer
+board-setup.py                graphical setup
 boardos.png                   system icon
 .github/workflows/build.yml   build and release pipeline
 ```
@@ -235,6 +260,10 @@ No. BoardOS is an independent project and is not affiliated with or endorsed by 
 Open an [issue](../../issues) with your hardware details and the error message.
 
 ## Credits
+
+<img src="bases.png" width="64" alt="Bases icon">
+
+Made by **Base Architect**, a **Bases** project.
 
 Built on [Arch Linux](https://archlinux.org) and [archiso](https://gitlab.archlinux.org/archlinux/archiso), with [KDE Plasma](https://kde.org). The logo is the `developer_board` icon from Google's [Material Symbols](https://fonts.google.com/icons), licensed under Apache 2.0.
 

@@ -33,6 +33,7 @@ vulkan-nouveau
 pciutils
 parted
 fastfetch
+pyside6
 EOF
 
 grep -rlE 'vmlinuz-linux|initramfs-linux|Arch Linux install medium' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g; s/Arch Linux install medium/BoardOS/g'
@@ -51,6 +52,7 @@ airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '15' '-b' '1M'
 file_permissions+=(
   ["/usr/local/bin/board-install"]="0:0:755"
   ["/usr/local/bin/board-live"]="0:0:755"
+  ["/usr/local/bin/board-setup"]="0:0:755"
   ["/etc/sudoers.d/10-wheel"]="0:0:440"
 )
 EOF
@@ -86,6 +88,7 @@ brand "$root"
 brand "$target"
 
 echo boardos > "$root/etc/hostname"
+install -m 755 "$PWD/board-setup.py" "$root/usr/local/bin/board-setup"
 
 find "$units" \( -name 'systemd-networkd*' -o -name 'iwd.service' -o -name 'dbus-org.freedesktop.network1.service' \) -exec rm -rf {} +
 rm -f "$units/multi-user.target.wants/sshd.service"
@@ -129,7 +132,7 @@ cat > "$root/usr/share/applications/board-install.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Install BoardOS
-Exec=konsole -e sudo /usr/local/bin/board-install
+Exec=/usr/local/bin/board-setup
 Icon=boardos
 Terminal=false
 Categories=System;
@@ -151,6 +154,67 @@ printf '[Basic Settings]\nIndexing-Enabled=false\n' > "$target/etc/xdg/baloofile
 printf '[Theme]\nCurrent=breeze\n' > "$target/etc/sddm.conf.d/theme.conf"
 printf '[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n' > "$target/etc/systemd/zram-generator.conf"
 printf 'vm.swappiness = 180\nvm.page-cluster = 0\nkernel.split_lock_mitigate = 0\n' > "$target/etc/sysctl.d/99-gaming.conf"
+mkdir -p "$target/etc/udev/rules.d" "$target/etc/systemd/journald.conf.d" "$target/etc/makepkg.conf.d" "$target/usr/local/bin"
+
+cat > "$target/etc/udev/rules.d/60-ioschedulers.rules" <<'EOF'
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"
+ACTION=="add|change", KERNEL=="sd[a-z]*|mmcblk[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
+ACTION=="add|change", KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
+EOF
+
+printf '[Journal]\nSystemMaxUse=200M\n' > "$target/etc/systemd/journald.conf.d/size.conf"
+printf 'MAKEFLAGS="-j$(nproc)"\n' > "$target/etc/makepkg.conf.d/jobs.conf"
+printf '[general]\nrenice=10\n' > "$target/etc/gamemode.ini"
+
+cat > "$target/usr/local/bin/board-tune" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Usage: board-tune <command>
+
+  status                    Show kernel, power profile, swappiness and I/O schedulers
+  profile <name>            performance, balanced or power-saver
+  priority <pid> <nice>     Set process priority, -20 (highest) to 19 (lowest)
+  io <disk> <scheduler>     Set the I/O scheduler until reboot, e.g. io sda bfq
+  swappiness <0-200>        Set swappiness until reboot
+HELP
+}
+
+case ${1:-} in
+  status)
+    echo "Kernel:     $(uname -r)"
+    echo "Profile:    $(powerprofilesctl get 2>/dev/null || echo unavailable)"
+    echo "Swappiness: $(</proc/sys/vm/swappiness)"
+    for f in /sys/block/{sd,nvme,mmcblk,vd}*/queue/scheduler; do
+      [[ -e $f ]] || continue
+      disk=${f#/sys/block/}
+      echo "I/O ${disk%%/*}: $(<"$f")"
+    done
+    ;;
+  profile)
+    [[ $# == 2 ]] || { usage; exit 1; }
+    powerprofilesctl set "$2"
+    ;;
+  priority)
+    [[ $# == 3 && $2 =~ ^[0-9]+$ && $3 =~ ^-?[0-9]+$ ]] || { usage; exit 1; }
+    sudo renice -n "$3" -p "$2"
+    ;;
+  io)
+    [[ $# == 3 && $2 =~ ^[a-z0-9]+$ && -e /sys/block/$2/queue/scheduler ]] || { usage; exit 1; }
+    echo "$3" | sudo tee "/sys/block/$2/queue/scheduler" >/dev/null
+    ;;
+  swappiness)
+    [[ $# == 2 && $2 =~ ^[0-9]+$ ]] && ((10#$2 <= 200)) || { usage; exit 1; }
+    sudo sysctl "vm.swappiness=$2"
+    ;;
+  *)
+    usage
+    ;;
+esac
+EOF
+
 cat > "$target/etc/os-release" <<'EOF'
 NAME="BoardOS"
 PRETTY_NAME="BoardOS"
@@ -178,6 +242,9 @@ bluez
 bluez-utils
 zram-generator
 power-profiles-daemon
+python-gobject
+pacman-contrib
+sof-firmware
 plasma-desktop
 sddm
 konsole
@@ -222,11 +289,12 @@ cat > "$root/usr/local/bin/board-install" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 ((EUID == 0)) || exec sudo "$0" "$@"
-trap 'code=$?; ((code)) && echo "Installation stopped. Take a photo of this screen if you need help."; read -rp "Press Enter to close"' EXIT
+trap 'code=$?; ((code)) && echo "Installation stopped. Take a photo of this screen if you need help."; [[ -t 0 ]] && read -rp "Press Enter to close"' EXIT
 
 [[ -d /sys/firmware/efi ]] || { echo "Boot the USB in UEFI mode first."; exit 1; }
 
 until curl -fsI --max-time 8 https://archlinux.org >/dev/null; do
+  [[ -t 0 ]] || { echo "No internet connection."; exit 1; }
   read -rp "No internet. Connect WiFi or LAN, then press Enter "
 done
 
@@ -248,6 +316,9 @@ for i in "${!disks[@]}"; do
   echo "  $((i + 1))) ${disks[i]}  $(lsblk -dno SIZE,TRAN,MODEL "${disks[i]}")"
 done
 read -rp "Target disk number: " n
+for i in "${!disks[@]}"; do
+  if [[ $n == "${disks[i]}" ]]; then n=$((i + 1)); fi
+done
 [[ $n =~ ^[1-9][0-9]*$ ]] && ((n <= ${#disks[@]})) || { echo "Invalid number."; exit 1; }
 disk=${disks[n - 1]}
 
@@ -262,9 +333,9 @@ if [[ $mode == 1 ]]; then
   sector=$(blockdev --getss "$disk")
   start=$(sgdisk -F "$disk" | tail -n1)
   end=$(sgdisk -E "$disk" | tail -n1)
-  (((end - start + 1) * sector >= 12000000000)) || { echo "Not enough unallocated space. Shrink Windows to free at least 12 GB."; exit 1; }
+  (((end - start + 1) * sector >= 40000000000)) || { echo "Not enough unallocated space. Shrink Windows to free at least 40 GB."; exit 1; }
 else
-  (($(blockdev --getsize64 "$disk") >= 12000000000)) || { echo "The disk must be at least 12 GB."; exit 1; }
+  (($(blockdev --getsize64 "$disk") >= 40000000000)) || { echo "The disk must be at least 40 GB."; exit 1; }
 fi
 
 read -rp "Username (lowercase): " user
@@ -347,6 +418,7 @@ pacstrap -K -P /mnt "${packages[@]}"
 genfstab -U /mnt >> /mnt/etc/fstab
 cp -R --remove-destination /usr/share/boardos/rootfs/. /mnt/
 chmod 440 /mnt/etc/sudoers.d/10-wheel
+chmod 755 /mnt/usr/local/bin/board-tune
 mkdir -p /mnt/usr/local/share/applications
 sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /mnt/usr/share/applications/org.kde.konsole.desktop > /mnt/usr/local/share/applications/org.kde.konsole.desktop
 echo fastfetch >> /mnt/etc/skel/.bashrc
@@ -365,7 +437,8 @@ echo boardos > /mnt/etc/hostname
 arch-chroot /mnt groupadd -f gamemode
 arch-chroot /mnt useradd -m -G wheel,gamemode -s /bin/bash "$user"
 printf '%s:%s\n' "$user" "$pass" root "$pass" | arch-chroot /mnt chpasswd
-arch-chroot /mnt systemctl enable NetworkManager sddm bluetooth fstrim.timer power-profiles-daemon systemd-timesyncd
+arch-chroot /mnt systemctl enable NetworkManager sddm bluetooth fstrim.timer paccache.timer power-profiles-daemon systemd-timesyncd
+arch-chroot /mnt systemctl disable NetworkManager-wait-online.service
 
 if [[ $mode == 1 ]]; then
   bootctl --esp-path=/mnt/efi --boot-path=/mnt/boot install
