@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# Builds the BoardOS ISO. We start from archiso's releng profile and put our
+# changes on top of it, so upstream fixes come along for free.
+#
+# Needs archiso on an Arch system (the Actions workflow does this):
+#   bash build.sh
+# The ISO ends up in ./out
+
 set -euo pipefail
 
 work=$(mktemp -d)
@@ -9,8 +17,11 @@ share=$root/usr/share/boardos
 target=$share/rootfs
 units=$root/etc/systemd/system
 
-sed -i 's/^linux$/linux-zen/; /^broadcom-wl$/d' "$profile/packages.x86_64"
-cat >> "$profile/packages.x86_64" <<'EOF'
+# Extra packages for the live desktop, and the kernel swap.
+setup_packages_and_kernel() {
+  # zen instead of stock. broadcom-wl is built for the stock kernel, so it goes too.
+  sed -i 's/^linux$/linux-zen/; /^broadcom-wl$/d' "$profile/packages.x86_64"
+  cat >> "$profile/packages.x86_64" <<'EOF'
 plasma-desktop
 sddm
 konsole
@@ -36,14 +47,24 @@ fastfetch
 pyside6
 EOF
 
-grep -rlE 'vmlinuz-linux|initramfs-linux|Arch Linux install medium' "$profile/efiboot" "$profile/syslinux" "$profile/grub" | xargs sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g; s/Arch Linux install medium/BoardOS/g'
+  # boot menus point at the stock kernel by name, fix all of them
+  grep -rlE 'vmlinuz-linux|initramfs-linux|Arch Linux install medium' \
+      "$profile/efiboot" "$profile/syslinux" "$profile/grub" |
+    xargs sed -i '
+      s/vmlinuz-linux\b/vmlinuz-linux-zen/g
+      s/initramfs-linux\.img/initramfs-linux-zen.img/g
+      s/Arch Linux install medium/BoardOS/g
+    '
 
-if [[ -f $root/etc/mkinitcpio.d/linux.preset ]]; then
-  mv "$root/etc/mkinitcpio.d/linux.preset" "$root/etc/mkinitcpio.d/linux-zen.preset"
-  sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g' "$root/etc/mkinitcpio.d/linux-zen.preset"
-fi
+  if [[ -f $root/etc/mkinitcpio.d/linux.preset ]]; then
+    mv "$root/etc/mkinitcpio.d/linux.preset" "$root/etc/mkinitcpio.d/linux-zen.preset"
+    sed -i 's/vmlinuz-linux\b/vmlinuz-linux-zen/g; s/initramfs-linux\.img/initramfs-linux-zen.img/g' "$root/etc/mkinitcpio.d/linux-zen.preset"
+  fi
+}
 
-cat >> "$profile/profiledef.sh" <<'EOF'
+# ISO name, compression and permissions for our scripts.
+setup_profile() {
+  cat >> "$profile/profiledef.sh" <<'EOF'
 iso_name="boardos"
 iso_label="BOARDOS"
 iso_publisher="BoardOS"
@@ -56,9 +77,9 @@ file_permissions+=(
   ["/etc/sudoers.d/10-wheel"]="0:0:440"
 )
 EOF
+}
 
-mkdir -p "$root/usr/local/bin" "$root/usr/share/applications" "$root/etc/sudoers.d" "$root/etc/sddm.conf.d" "$root/etc/xdg" "$units/multi-user.target.wants" "$target/etc/sudoers.d" "$target/etc/sysctl.d" "$target/etc/systemd" "$target/etc/xdg" "$target/etc/sddm.conf.d"
-
+# Logo, fastfetch and launcher icon. Runs for the live system and the installed one.
 brand() {
   install -Dm644 "$PWD/boardos.png" "$1/usr/local/share/icons/hicolor/256x256/apps/boardos.png"
   mkdir -p "$1/etc/xdg/fastfetch" "$1/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates"
@@ -84,19 +105,22 @@ panels().forEach(function (panel) {
 JS
 }
 
-brand "$root"
-brand "$target"
+# The live USB session.
+setup_live() {
+  echo boardos > "$root/etc/hostname"
+  install -m 755 "$PWD/board-setup.py" "$root/usr/local/bin/board-setup"
 
-echo boardos > "$root/etc/hostname"
-install -m 755 "$PWD/board-setup.py" "$root/usr/local/bin/board-setup"
+  # NetworkManager handles networking, so drop releng's networkd and iwd units
+  find "$units" \( -name 'systemd-networkd*' -o -name 'iwd.service' \
+    -o -name 'dbus-org.freedesktop.network1.service' \) -exec rm -rf {} +
+  # no SSH server on a live desktop with a passwordless user
+  rm -f "$units/multi-user.target.wants/sshd.service"
+  ln -sf /usr/lib/systemd/system/NetworkManager.service "$units/multi-user.target.wants/NetworkManager.service"
+  ln -sf /usr/lib/systemd/system/sddm.service "$units/display-manager.service"
+  ln -sf /etc/systemd/system/board-live.service "$units/multi-user.target.wants/board-live.service"
 
-find "$units" \( -name 'systemd-networkd*' -o -name 'iwd.service' -o -name 'dbus-org.freedesktop.network1.service' \) -exec rm -rf {} +
-rm -f "$units/multi-user.target.wants/sshd.service"
-ln -sf /usr/lib/systemd/system/NetworkManager.service "$units/multi-user.target.wants/NetworkManager.service"
-ln -sf /usr/lib/systemd/system/sddm.service "$units/display-manager.service"
-ln -sf /etc/systemd/system/board-live.service "$units/multi-user.target.wants/board-live.service"
-
-cat > "$units/board-live.service" <<'EOF'
+  # the live user gets created at boot, before the login manager starts
+  cat > "$units/board-live.service" <<'EOF'
 [Unit]
 Description=BoardOS live user
 After=systemd-sysusers.service
@@ -110,7 +134,7 @@ ExecStart=/usr/local/bin/board-live
 WantedBy=multi-user.target
 EOF
 
-cat > "$root/usr/local/bin/board-live" <<'EOF'
+  cat > "$root/usr/local/bin/board-live" <<'EOF'
 #!/usr/bin/env bash
 set -e
 id board &>/dev/null || useradd -m -G wheel -s /bin/bash board
@@ -122,13 +146,14 @@ sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /usr/share/applications/org.kde.konsole
 grep -qx fastfetch /home/board/.bashrc || echo fastfetch >> /home/board/.bashrc
 EOF
 
-cat > "$root/etc/sddm.conf.d/live.conf" <<'EOF'
+  # straight to the desktop, no login screen
+  cat > "$root/etc/sddm.conf.d/live.conf" <<'EOF'
 [Autologin]
 User=board
 Session=plasma
 EOF
 
-cat > "$root/usr/share/applications/board-install.desktop" <<'EOF'
+  cat > "$root/usr/share/applications/board-install.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Install BoardOS
@@ -138,35 +163,47 @@ Terminal=false
 Categories=System;
 EOF
 
-echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/10-wheel"
-cp "$root/etc/sudoers.d/10-wheel" "$target/etc/sudoers.d/10-wheel"
+  echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/10-wheel"
+  cp "$root/etc/sudoers.d/10-wheel" "$target/etc/sudoers.d/10-wheel"
+}
 
-cat > "$root/etc/xdg/kdeglobals" <<'EOF'
+# Settings shared with, or copied to, the installed system.
+setup_defaults() {
+  # dark theme, both live and installed
+  cat > "$root/etc/xdg/kdeglobals" <<'EOF'
 [KDE]
 LookAndFeelPackage=org.kde.breezedark.desktop
 
 [General]
 ColorScheme=BreezeDark
 EOF
-cp "$root/etc/xdg/kdeglobals" "$target/etc/xdg/kdeglobals"
+  cp "$root/etc/xdg/kdeglobals" "$target/etc/xdg/kdeglobals"
 
-printf '[Basic Settings]\nIndexing-Enabled=false\n' > "$target/etc/xdg/baloofilerc"
-printf '[Theme]\nCurrent=breeze\n' > "$target/etc/sddm.conf.d/theme.conf"
-printf '[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n' > "$target/etc/systemd/zram-generator.conf"
-printf 'vm.swappiness = 180\nvm.page-cluster = 0\nkernel.split_lock_mitigate = 0\n' > "$target/etc/sysctl.d/99-gaming.conf"
-mkdir -p "$target/etc/udev/rules.d" "$target/etc/systemd/journald.conf.d" "$target/etc/makepkg.conf.d" "$target/usr/local/bin"
+  # file indexing off. it eats disk and CPU on small machines
+  printf '[Basic Settings]\nIndexing-Enabled=false\n' > "$target/etc/xdg/baloofilerc"
+  printf '[Theme]\nCurrent=breeze\n' > "$target/etc/sddm.conf.d/theme.conf"
+  # swap lives in compressed RAM, which is why swappiness is so high.
+  # split_lock_mitigate=0 avoids stutter in a few games.
+  printf '[zram0]\nzram-size = min(ram / 2, 8192)\ncompression-algorithm = zstd\n' > "$target/etc/systemd/zram-generator.conf"
+  printf 'vm.swappiness = 180\nvm.page-cluster = 0\nkernel.split_lock_mitigate = 0\n' > "$target/etc/sysctl.d/99-gaming.conf"
+  mkdir -p "$target/etc/udev/rules.d" "$target/etc/systemd/journald.conf.d" \
+    "$target/etc/makepkg.conf.d" "$target/usr/local/bin"
 
-cat > "$target/etc/udev/rules.d/60-ioschedulers.rules" <<'EOF'
+  # pick an I/O scheduler by drive type
+  cat > "$target/etc/udev/rules.d/60-ioschedulers.rules" <<'EOF'
 ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none"
 ACTION=="add|change", KERNEL=="sd[a-z]*|mmcblk[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
 ACTION=="add|change", KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
 EOF
 
-printf '[Journal]\nSystemMaxUse=200M\n' > "$target/etc/systemd/journald.conf.d/size.conf"
-printf 'MAKEFLAGS="-j$(nproc)"\n' > "$target/etc/makepkg.conf.d/jobs.conf"
-printf '[general]\nrenice=10\n' > "$target/etc/gamemode.ini"
+  printf '[Journal]\nSystemMaxUse=200M\n' > "$target/etc/systemd/journald.conf.d/size.conf"
+  printf 'MAKEFLAGS="-j$(nproc)"\n' > "$target/etc/makepkg.conf.d/jobs.conf"
+  printf '[general]\nrenice=10\n' > "$target/etc/gamemode.ini"
+}
 
-cat > "$target/usr/local/bin/board-tune" <<'EOF'
+# Small helper for poking at performance settings.
+write_board_tune() {
+  cat > "$target/usr/local/bin/board-tune" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -214,8 +251,10 @@ case ${1:-} in
     ;;
 esac
 EOF
+}
 
-cat > "$target/etc/os-release" <<'EOF'
+write_os_release() {
+  cat > "$target/etc/os-release" <<'EOF'
 NAME="BoardOS"
 PRETTY_NAME="BoardOS"
 ID=boardos
@@ -224,8 +263,11 @@ BUILD_ID=rolling
 ANSI_COLOR="38;2;23;147;209"
 LOGO=boardos
 EOF
+}
 
-cat > "$share/packages" <<'EOF'
+write_package_list() {
+  # what pacstrap puts on the installed system (GPU extras are added later)
+  cat > "$share/packages" <<'EOF'
 base
 base-devel
 linux-zen
@@ -284,10 +326,15 @@ mangohud
 lib32-mangohud
 gamescope
 EOF
+}
 
-cat > "$root/usr/local/bin/board-install" <<'EOF'
+# board-install: the actual installer.
+write_installer() {
+  cat > "$root/usr/local/bin/board-install" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+# Also driven by board-setup, which answers these prompts over stdin.
+# Keep the question order in sync with it.
 ((EUID == 0)) || exec sudo "$0" "$@"
 trap 'code=$?; ((code)) && echo "Installation stopped. Take a photo of this screen if you need help."; [[ -t 0 ]] && read -rp "Press Enter to close"' EXIT
 
@@ -298,6 +345,7 @@ until curl -fsI --max-time 8 https://archlinux.org >/dev/null; do
   read -rp "No internet. Connect WiFi or LAN, then press Enter "
 done
 
+# never offer the USB stick we booted from
 livedisk=""
 livepart=$(findmnt -no SOURCE /run/archiso/bootmnt || true)
 [[ -n $livepart ]] && livedisk=$(lsblk -no PKNAME "$livepart" | head -n1 || true)
@@ -322,6 +370,7 @@ done
 [[ $n =~ ^[1-9][0-9]*$ ]] && ((n <= ${#disks[@]})) || { echo "Invalid number."; exit 1; }
 disk=${disks[n - 1]}
 
+# check everything before asking for a username, so we fail early
 if [[ $mode == 1 ]]; then
   [[ $(blkid -o value -s PTTYPE "$disk") == gpt ]] || { echo "Dual boot needs a GPT disk."; exit 1; }
   esp=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1; exit}')
@@ -374,8 +423,11 @@ if grep -qi nvidia <<<"$gpu"; then
   fi
 fi
 
+# nothing above this line writes to the disk
 umount -R /mnt 2>/dev/null || true
 if [[ $mode == 1 ]]; then
+  # Windows' EFI partition is usually too small for kernels, so /boot gets
+  # its own partition (type ea00) next to root.
   before=$(lsblk -lnpo NAME "$disk" | sort)
   middle=$((start + 1073741824 / sector))
   sgdisk -n "0:$start:$((middle - 1))" -t 0:ea00 "$disk"
@@ -408,6 +460,7 @@ else
   mount --mkdir -o umask=0077 "$esp" /mnt/boot
 fi
 
+# Steam and the lib32 packages need multilib
 grep -q '^\[multilib\]' /etc/pacman.conf || printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
 pacman -Sy --noconfirm archlinux-keyring
 
@@ -416,6 +469,7 @@ echo "KEYMAP=us" > /mnt/etc/vconsole.conf
 pacstrap -K -P /mnt "${packages[@]}"
 
 genfstab -U /mnt >> /mnt/etc/fstab
+# our config files go on top of the fresh install
 cp -R --remove-destination /usr/share/boardos/rootfs/. /mnt/
 chmod 440 /mnt/etc/sudoers.d/10-wheel
 chmod 755 /mnt/usr/local/bin/board-tune
@@ -423,6 +477,7 @@ mkdir -p /mnt/usr/local/share/applications
 sed '0,/^Icon=/s/^Icon=.*/Icon=boardos/' /mnt/usr/share/applications/org.kde.konsole.desktop > /mnt/usr/local/share/applications/org.kde.konsole.desktop
 echo fastfetch >> /mnt/etc/skel/.bashrc
 
+# Windows expects the hardware clock in local time, hence --localtime for dual boot
 ln -sf "/usr/share/zoneinfo/$zone" /mnt/etc/localtime
 if [[ $mode == 1 ]]; then
   arch-chroot /mnt hwclock --systohc --localtime
@@ -459,5 +514,24 @@ umount -R /mnt
 echo
 echo "Done. Shut down, remove the USB, then power on again."
 EOF
+}
+
+setup_packages_and_kernel
+setup_profile
+
+mkdir -p "$root/usr/local/bin" "$root/usr/share/applications" \
+  "$root/etc/sudoers.d" "$root/etc/sddm.conf.d" "$root/etc/xdg" \
+  "$units/multi-user.target.wants" \
+  "$target/etc/sudoers.d" "$target/etc/sysctl.d" "$target/etc/systemd" \
+  "$target/etc/xdg" "$target/etc/sddm.conf.d"
+
+brand "$root"
+brand "$target"
+setup_live
+setup_defaults
+write_board_tune
+write_os_release
+write_package_list
+write_installer
 
 mkarchiso -v -r -w "$work/build" -o "$PWD/out" "$profile"

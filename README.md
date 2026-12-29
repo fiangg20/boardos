@@ -1,162 +1,94 @@
-<div align="center">
-
-<img src="boardos.png" width="128" alt="BoardOS logo">
+<img src="boardos.png" width="96" alt="BoardOS logo">
 
 # BoardOS
 
-**A lightweight, gaming-ready Linux system built on Arch. Keep Windows, add BoardOS, and pick one at every boot.**
+Arch Linux with KDE Plasma and the `linux-zen` kernel, set up for playing games. The installer adds Steam, Lutris, Wine, GameMode, MangoHud, Gamescope and a graphics driver for your card. It can sit next to Windows.
 
-![Build](../../actions/workflows/build.yml/badge.svg)
-![Base](https://img.shields.io/badge/base-Arch%20Linux-1793d1)
-![Desktop](https://img.shields.io/badge/desktop-KDE%20Plasma-1d99f3)
-![Boot](https://img.shields.io/badge/dual%20boot-supported-2ea44f)
-![Platform](https://img.shields.io/badge/platform-x86__64-555)
+<!-- Write two or three lines in your own words here: why you made BoardOS. -->
 
-[**Download**](../../releases/latest) · [Features](#why-boardos) · [Install](#install) · [Gaming](#gaming) · [Try it in a VM](#try-it-in-a-virtual-machine) · [FAQ](#faq)
+**Still early.** The live USB boots on an HP laptop (Ryzen 3 3250U, Vega 3). Installing to a real disk, dual boot included, has not been tested on real hardware yet. Back up anything you care about.
 
-</div>
+[Download the latest ISO](../../releases/latest)
 
-> [!NOTE]
-> BoardOS is in early development. Dual boot is new and has not yet been verified on physical hardware. Try it in a virtual machine first, and back up your files before installing.
+## You need
 
-## Why BoardOS
+- A 64-bit Intel or AMD PC with UEFI, Secure Boot off
+- 40 GB or more: a whole disk, or unallocated space for dual boot (GPT)
+- 8 GB of RAM is comfortable
+- Internet while installing
 
-You want a Linux desktop that is ready for games without spending a weekend setting it up, and you do not want to give up Windows to get it.
+NVIDIA GTX 16 / RTX 20 and newer get `nvidia-open`. Older NVIDIA cards get `nouveau`, which is slow for games.
 
-- **Keep Windows.** Install into unallocated space. Existing partitions are left in place.
-- **Ready to play.** The installer sets up Steam, Lutris, Wine, GameMode, MangoHud and Gamescope.
-- **Tuned kernel.** Ships with `linux-zen`, a kernel aimed at desktop responsiveness.
-- **Lean desktop.** A trimmed KDE Plasma session in dark mode, with file indexing turned off.
-- **Graphics picked for you.** The installer detects your GPU and adds the matching driver.
-- **Yours to change.** Root access, passwordless `sudo`, and no locked or read-only system.
-- **Rolling release.** Install once, then update with `sudo pacman -Syu`.
-- **Try before you install.** The USB drive boots into a full live desktop.
+## Make the USB stick
 
-## What's inside
+If the release comes in parts, join them first:
 
-| Area | Included |
-|---|---|
-| Base | Arch Linux, `linux-zen`, systemd-boot, ext4 |
-| Desktop | KDE Plasma, SDDM, Konsole, Dolphin, Kate, Ark, Firefox |
-| Gaming | Steam, Lutris, Wine, Winetricks, GameMode, MangoHud, Gamescope |
-| Audio | PipeWire with ALSA, PulseAudio and JACK support |
-| Network | NetworkManager, Wi-Fi, Bluetooth |
-| Memory | zram swap with zstd, up to 8 GB |
-| Power and storage | Power profiles, weekly SSD TRIM |
-| Development | `base-devel`, `git`, `nano` |
+```bat
+copy /b BoardOS.iso.part00+BoardOS.iso.part01 BoardOS.iso
+```
 
-## Requirements
+On Linux it is `cat BoardOS.iso.part* > BoardOS.iso`.
 
-| | |
-|---|---|
-| Processor | 64-bit Intel or AMD |
-| Memory | 8 GB recommended |
-| Storage | Dual boot: at least 40 GB of unallocated space. Full install: a disk of 40 GB or more |
-| Firmware | UEFI with Secure Boot turned off |
-| Partition table | GPT for dual boot |
-| Network | Internet connection during installation |
-
-For a few large games, plan on 100 GB or more.
-
-### Graphics
-
-| GPU | Driver |
-|---|---|
-| AMD | Mesa RADV |
-| Intel | Mesa ANV |
-| NVIDIA GTX 16 series, RTX 20 series and newer | `nvidia-open` (selected automatically) |
-| NVIDIA GTX 10 series and older | `nouveau`, with limited gaming performance |
+Write the ISO with [Rufus](https://rufus.ie) in **DD Image** mode, or with [balenaEtcher](https://etcher.balena.io). This erases the stick.
 
 ## Install
 
-### 1. Create the USB drive
+Boot the stick, connect to the internet and open **Install BoardOS**. There is a text version too: `sudo board-install`.
 
-1. Download the ISO from the [latest release](../../releases/latest).
-2. If it is split into parts, join them.
+You pick one of two modes:
 
-   Windows (Command Prompt):
+- **Dual boot** puts BoardOS in unallocated space and keeps your existing partitions.
+- **Erase** wipes the whole disk you select, Windows and files included.
 
-   ```bat
-   copy /b BoardOS.iso.part00+BoardOS.iso.part01 BoardOS.iso
-   ```
+### Before dual booting
 
-   Linux:
+1. Back up your files.
+2. Save your BitLocker recovery key if BitLocker is on.
+3. Turn off Fast Startup in Windows.
+4. In Disk Management, shrink the Windows partition by at least 40 GB and leave that space unallocated.
 
-   ```bash
-   cat BoardOS.iso.part* > BoardOS.iso
-   ```
+BoardOS makes its own 1 GB boot partition and only adds a boot loader to the Windows EFI partition. You get a 5 second menu with both systems. The installer stops if it finds an old Linux boot partition on the disk.
 
-3. Write the ISO to a USB drive with [Rufus](https://rufus.ie) (DD Image mode) or [balenaEtcher](https://etcher.balena.io).
+To go back to Windows only, put Windows Boot Manager first in the firmware boot order, check that Windows starts, then delete the two BoardOS partitions.
 
-### 2. Choose a mode
+## Keeping files on the live USB
 
-| Mode | What happens | Use it when |
-|---|---|---|
-| **1. Dual boot** | BoardOS goes into unallocated space. Existing partitions are kept | You want to keep Windows |
-| **2. Erase** | The whole disk you choose is wiped | The disk is empty or you no longer need its contents |
+The live system forgets everything at shutdown unless you give it a partition.
 
-> [!WARNING]
-> Erase mode removes **everything** on the selected disk, including Windows and your files. It asks you to type `ERASE` before doing anything.
+1. At the boot menu press `e`, add `copytoram=y` and boot.
+2. Find the stick with `lsblk`. Be sure it is the stick and not your internal drive.
+3. Run `sudo cfdisk /dev/sdX`, make a partition in the free space and write it.
+4. Run `sudo mkfs.ext4 -L BOARDOSDATA /dev/sdXN`, using the new partition.
+5. Reboot, press `e` and add `copytoram=y cow_label=BOARDOSDATA`.
 
-### 3. Prepare Windows (dual boot only)
+You have to add this at every boot. Writing a new ISO to the stick removes the partition. Cheap sticks are slow and can fail under heavy installs, so do not keep your only copy of anything there.
 
-1. Back up your important files.
-2. If BitLocker is on, save your recovery key. Windows may ask for it after the boot setup changes.
-3. Turn off Fast Startup: **Control Panel → Power Options → Choose what the power buttons do**.
-4. Open **Disk Management**, right-click your Windows partition, choose **Shrink Volume**, and free at least 40 GB. Leave the space **unallocated**. Do not format it.
-5. Turn off Secure Boot in your firmware settings.
+## Games
 
-### 4. Run the installer
-
-1. Boot the USB drive in **UEFI** mode.
-2. Connect to the internet.
-3. Open **Install BoardOS** on the desktop. A graphical setup guides you through it. For a text-only install, run `sudo board-install` in Konsole.
-4. Choose a mode and a disk, then set your username, password and time zone.
-5. Type `INSTALL` or `ERASE` to confirm.
-6. When you see `Done`, shut down, remove the USB drive and power on.
-
-## How dual boot works
-
-- BoardOS creates its own 1 GB boot partition and a root partition in the free space.
-- Only the boot loader is added to the existing Windows EFI partition, so a small EFI partition is not a problem.
-- A boot menu appears for 5 seconds. BoardOS is the default, and Windows Boot Manager is listed next to it.
-- The hardware clock is kept in local time, so Windows keeps showing the correct time.
-
-The installer stops if the disk already has a Linux extended boot partition. Remove your old Linux partitions first.
-
-### Going back to Windows only
-
-1. In your firmware settings, move **Windows Boot Manager** to the top of the boot order.
-2. Check that Windows starts.
-3. In Disk Management, delete the two BoardOS partitions and extend your Windows partition.
-
-## After installing
-
-Update the system:
+Turn on Proton in Steam under **Settings > Compatibility**. A useful launch option:
 
 ```bash
-sudo pacman -Syu
+gamemoderun mangohud %command%
 ```
 
-Install an application:
+On integrated graphics, try rendering at 720p and upscaling:
 
 ```bash
-sudo pacman -S <package-name>
+gamemoderun gamescope -w 1280 -h 720 -W 1920 -H 1080 -F fsr -f -- mangohud %command%
 ```
 
-## Tuning
+Some anti-cheat games will not run. Check [ProtonDB](https://www.protondb.com).
 
-Installed systems include these defaults:
+For Roblox there is [Sober](https://sober.vinegarhq.org), which is unofficial:
 
-| Setting | Value |
-|---|---|
-| I/O scheduler | `none` for NVMe, `mq-deadline` for other SSDs and eMMC, `bfq` for hard drives |
-| GameMode | Raises game priority (`renice=10`) |
-| Logs | Limited to 200 MB |
-| Package cache | Cleaned weekly by `paccache.timer` |
-| Boot | Does not wait for the network |
+```bash
+sudo pacman -S flatpak
+flatpak install flathub org.vinegarhq.Sober
+```
 
-Use `board-tune` to inspect or change settings:
+## board-tune
+
+Installed systems have a small script for performance settings:
 
 ```bash
 board-tune status
@@ -166,36 +98,15 @@ board-tune io sda bfq
 board-tune swappiness 100
 ```
 
-`io` and `swappiness` changes are reset at reboot. To make your own permanent, add files under `/etc/udev/rules.d/` or `/etc/sysctl.d/`. Kernel parameters are on the `options` line of `/boot/loader/entries/boardos.conf`; keep a copy before editing it.
+`io` and `swappiness` reset at reboot.
 
-## Gaming
+## A note on security
 
-In Steam, enable Proton under **Settings → Compatibility**. To get GameMode and a performance overlay, set a game's launch options to:
+`sudo` does not ask for a password, and root gets the same password as your user. To make `sudo` ask, run `sudo visudo -f /etc/sudoers.d/10-wheel` and remove `NOPASSWD:`.
 
-```bash
-gamemoderun mangohud %command%
-```
+## Try it in QEMU (Windows)
 
-On integrated graphics, render at 720p and upscale with FSR (change `1920` and `1080` to match your screen):
-
-```bash
-gamemoderun gamescope -w 1280 -h 720 -W 1920 -H 1080 -F fsr -f -- mangohud %command%
-```
-
-Check [ProtonDB](https://www.protondb.com) to see how a game runs before you rely on it.
-
-### Roblox
-
-The Windows version of Roblox is not supported on Linux. [Sober](https://sober.vinegarhq.org) is an unofficial, experimental runtime for the Android version:
-
-```bash
-sudo pacman -S flatpak
-flatpak install flathub org.vinegarhq.Sober
-```
-
-## Try it in a virtual machine
-
-This runs BoardOS with [QEMU](https://www.qemu.org) on Windows. It only uses a virtual disk file, so your real drives are not touched. Run it in PowerShell from the folder that holds the ISO:
+This only writes to a virtual disk file. Run it in PowerShell from the folder with the ISO:
 
 ```powershell
 $qemu = "C:\Program Files\qemu"
@@ -207,70 +118,14 @@ $qemu = "C:\Program Files\qemu"
   -audiodev "dsound,id=snd0" -device intel-hda -device "hda-duplex,audiodev=snd0"
 ```
 
-A virtual machine has no real 3D acceleration here, so do not judge game performance from it.
+Do not judge game performance from a virtual machine.
 
-## Security
+## Building
 
-BoardOS favors control over lockdown, and you should know what that means:
-
-- `sudo` does not ask for a password, so any program running as your user can gain full control of the system.
-- The root account is enabled and gets the same password as your user.
-
-To require a password for `sudo` after installing, run `sudo visudo -f /etc/sudoers.d/10-wheel` and remove `NOPASSWD:`.
-
-## Build it yourself
-
-The ISO is built by GitHub Actions from the official `archiso` release profile.
-
-1. Fork this repository.
-2. Open **Actions**, choose **Build ISO**, then **Run workflow**.
-3. Download the result from your fork's **Releases** page.
-
-```
-build.sh                      builds the ISO and contains the installer
-board-setup.py                graphical setup
-boardos.png                   system icon
-.github/workflows/build.yml   build and release pipeline
-```
-
-## FAQ
-
-**Will installing BoardOS delete Windows?**
-Not in dual boot mode. Erase mode deletes everything on the disk you select.
-
-**Can BoardOS and Windows share one disk?**
-Yes. Use dual boot mode.
-
-**The installer says there is not enough unallocated space.**
-Shrink your Windows partition further. The free space must be one continuous block of at least 40 GB.
-
-**Windows starts without showing the boot menu.**
-Open your firmware boot menu or settings and move the Linux boot manager above Windows Boot Manager.
-
-**Will all my Windows games run?**
-Many run through Proton or Wine, but not all. Games with kernel-level anti-cheat often refuse to run on Linux.
-
-**Can I use AUR packages?**
-Yes. `base-devel` and `git` are installed, so you can build them or add an AUR helper.
-
-**Is this an official Arch Linux product?**
-No. BoardOS is an independent project and is not affiliated with or endorsed by Arch Linux.
-
-**Something broke. What now?**
-Open an [issue](../../issues) with your hardware details and the error message.
+GitHub Actions builds the ISO: fork, open **Actions**, run **Build ISO**, then download from **Releases**. `build.sh` does the work and `board-setup.py` is the graphical installer.
 
 ## Credits
 
-<img src="bases.png" width="64" alt="Bases icon">
+<img src="bases.png" width="48" alt="Bases icon">
 
-Made by **Base Architect**, a **Bases** project.
-
-Built on [Arch Linux](https://archlinux.org) and [archiso](https://gitlab.archlinux.org/archlinux/archiso), with [KDE Plasma](https://kde.org). The logo is the `developer_board` icon from Google's [Material Symbols](https://fonts.google.com/icons), licensed under Apache 2.0.
-
----
-
-<div align="center">
-
-**Ready to try it?** [Download the latest ISO](../../releases/latest) and boot it in a virtual machine.
-
-</div>
+Made by Base Architect, a Bases project. Built on [Arch Linux](https://archlinux.org) and archiso. BoardOS is not affiliated with Arch Linux. The logo is `developer_board` from [Material Symbols](https://fonts.google.com/icons) (Apache 2.0).
