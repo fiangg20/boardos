@@ -4,8 +4,6 @@
 
 Arch Linux with KDE Plasma and the `linux-zen` kernel, set up for playing games. The installer adds Steam, Lutris, Wine, GameMode, MangoHud, Gamescope and a graphics driver for your card. It can sit next to Windows.
 
-<!-- Write two or three lines in your own words here: why you made BoardOS. -->
-
 **Still early.** The live USB boots on an HP laptop (Ryzen 3 3250U, Vega 3). Installing to a real disk, dual boot included, has not been tested on real hardware yet. Back up anything you care about.
 
 [Download the latest ISO](../../releases/latest)
