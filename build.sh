@@ -109,6 +109,7 @@ JS
 setup_live() {
   echo boardos > "$root/etc/hostname"
   install -m 755 "$PWD/board-setup.py" "$root/usr/local/bin/board-setup"
+  install -Dm644 "$PWD/bases.png" "$root/usr/local/share/boardos/bases.png"
 
   # NetworkManager handles networking, so drop releng's networkd and iwd units
   find "$units" \( -name 'systemd-networkd*' -o -name 'iwd.service' \
